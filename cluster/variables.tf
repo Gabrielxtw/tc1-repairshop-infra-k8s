@@ -55,21 +55,3 @@ variable "node_max_size" {
   type        = number
   default     = 3
 }
-
-variable "db_instance_type" {
-  description = "EC2 instance type of the SQL Server host. SQL Server needs at least 2 GB of memory."
-  type        = string
-  default     = "t3.medium"
-}
-
-variable "db_image" {
-  description = "SQL Server container image, pinned to a cumulative update."
-  type        = string
-  default     = "mcr.microsoft.com/mssql/server:2022-CU27-GDR1-ubuntu-22.04"
-}
-
-variable "db_name" {
-  description = "Database name used in the connection string; the API creates it on startup (EF Core migrations)."
-  type        = string
-  default     = "TC1RepairShop"
-}

@@ -7,16 +7,14 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.69"
     }
-    random = {
-      source  = "hashicorp/random"
-      version = "~> 3.9"
-    }
   }
 
   # The bucket name includes the AWS account ID, so it is passed at init time:
   #   terraform init -backend-config="bucket=tc1-repairshop-tfstate-<account-id>"
+  # tc1-repairshop-infra-db reads this state's outputs through terraform_remote_state,
+  # so the key must not change.
   backend "s3" {
-    key          = "tc1-repairshop/terraform.tfstate"
+    key          = "tc1-repairshop/k8s.tfstate"
     region       = "us-east-1"
     encrypt      = true
     use_lockfile = true
