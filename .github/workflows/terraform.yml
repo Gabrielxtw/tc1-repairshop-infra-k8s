@@ -57,8 +57,8 @@ jobs:
           done
 
   terraform:
-    # Pushes to homolog and main plan both stacks; apply and destroy run on one stack, by hand.
-    name: Terraform ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'plan' }} (${{ matrix.stack }})
+    # Pushes to homolog plan and pushes to main apply (cluster, then observability); Run workflow acts on one stack.
+    name: Terraform ${{ github.event_name == 'workflow_dispatch' && inputs.action || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'apply' || 'plan' }} (${{ matrix.stack }})
     if: github.event_name != 'pull_request'
     needs: validate
     runs-on: ubuntu-latest
@@ -72,7 +72,7 @@ jobs:
       group: terraform-${{ matrix.stack }}
       cancel-in-progress: false
     env:
-      ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'plan' }}
+      ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.action || github.event_name == 'push' && github.ref == 'refs/heads/main' && 'apply' || 'plan' }}
       # Used only by observability; Terraform ignores them in cluster.
       TF_VAR_datadog_api_key: ${{ secrets.DD_API_KEY }}
       TF_VAR_datadog_app_key: ${{ secrets.DD_APP_KEY }}
@@ -84,16 +84,26 @@ jobs:
           echo "::error::'$ACTION' runs only from main; other branches can only plan."
           exit 1
 
+      # Until the Datadog account exists, observability is skipped instead of failing every run.
+      - name: Skip observability without Datadog keys
+        if: matrix.stack == 'observability' && env.TF_VAR_datadog_api_key == ''
+        run: |
+          echo "::warning::Secrets DD_API_KEY and DD_APP_KEY are not set: skipping the observability stack."
+          echo "SKIP=true" >> "$GITHUB_ENV"
+
       - name: Checkout
+        if: env.SKIP != 'true'
         uses: actions/checkout@v7
 
       - name: Setup Terraform
+        if: env.SKIP != 'true'
         uses: hashicorp/setup-terraform@v4
         with:
           terraform_version: ${{ env.TF_VERSION }}
           terraform_wrapper: false
 
       - name: Configure AWS credentials (Learner Lab session)
+        if: env.SKIP != 'true'
         uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-region: ${{ env.AWS_REGION }}
@@ -104,6 +114,7 @@ jobs:
       # Learner Lab does not let Terraform manage S3 buckets, so the state bucket is created here,
       # once per AWS account (each lab is a different account).
       - name: Ensure the Terraform state bucket exists
+        if: env.SKIP != 'true'
         run: |
           BUCKET="tc1-repairshop-tfstate-$(aws sts get-caller-identity --query Account --output text)"
           if ! aws s3api head-bucket --bucket "$BUCKET" 2>/dev/null; then
@@ -115,10 +126,12 @@ jobs:
           echo "TF_STATE_BUCKET=$BUCKET" >> "$GITHUB_ENV"
 
       - name: Init
+        if: env.SKIP != 'true'
         working-directory: ${{ matrix.stack }}
         run: terraform init -backend-config="bucket=$TF_STATE_BUCKET"
 
       - name: Plan
+        if: env.SKIP != 'true'
         working-directory: ${{ matrix.stack }}
         run: |
           if [ "$ACTION" = "destroy" ]; then
@@ -128,11 +141,11 @@ jobs:
           fi
 
       - name: Apply
-        if: env.ACTION != 'plan'
+        if: env.SKIP != 'true' && env.ACTION != 'plan'
         working-directory: ${{ matrix.stack }}
         run: terraform apply tfplan
 
       - name: Outputs
-        if: env.ACTION == 'apply'
+        if: env.SKIP != 'true' && env.ACTION == 'apply'
         working-directory: ${{ matrix.stack }}
         run: terraform output

@@ -148,7 +148,8 @@ Windows), a partir da pasta `cluster/`.
 |---|---|
 | Pull request para `main` ou `homolog` | **Validate**: `fmt`, `init` e `validate` dos dois stacks, sem credenciais |
 | Pull request para `main` | **Only homolog into main** (`branch-policy.yml`): só aceita PRs vindos da `homolog` |
-| Push em `homolog` ou `main` | Validate e `terraform plan` de `cluster`, depois de `observability` |
+| Push em `homolog` | Validate e `terraform plan` de `cluster`, depois de `observability` |
+| Push em `main` (merge de PR da `homolog`) | Validate e `terraform apply` de `cluster`, depois de `observability`. Sem os secrets `DD_*`, o stack `observability` é pulado com um aviso |
 | *Run workflow* (manual) | `plan`, `apply` ou `destroy` de um stack; `apply` e `destroy` só a partir da `main` |
 
 Secrets do repositório: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` e `AWS_SESSION_TOKEN`,
