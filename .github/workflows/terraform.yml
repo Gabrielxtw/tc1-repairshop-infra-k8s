@@ -1,4 +1,4 @@
-name: Terraform (network and EKS)
+name: Terraform (EKS and observability)
 
 on:
   pull_request:
@@ -14,6 +14,11 @@ on:
         type: choice
         options: [plan, apply, destroy]
         default: plan
+      stack:
+        description: "Stack: apply cluster before observability; destroy observability before cluster"
+        type: choice
+        options: [cluster, observability]
+        default: cluster
 
 permissions:
   contents: read
@@ -23,10 +28,6 @@ env:
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "false"
   AWS_REGION: us-east-1
-
-defaults:
-  run:
-    working-directory: cluster
 
 jobs:
   validate:
@@ -46,29 +47,39 @@ jobs:
       - name: Format
         run: terraform fmt -check -recursive
 
-      - name: Init without backend
-        run: terraform init -backend=false
-
-      - name: Validate
-        run: terraform validate
+      - name: Init and validate every stack
+        run: |
+          for stack in cluster observability; do
+            echo "::group::$stack"
+            terraform -chdir="$stack" init -backend=false
+            terraform -chdir="$stack" validate
+            echo "::endgroup::"
+          done
 
   terraform:
-    # Pushes to homolog and main only plan; apply and destroy are started by hand (Run workflow).
-    name: Terraform ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'plan' }}
+    # Pushes to homolog and main plan both stacks; apply and destroy run on one stack, by hand.
+    name: Terraform ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'plan' }} (${{ matrix.stack }})
     if: github.event_name != 'pull_request'
     needs: validate
     runs-on: ubuntu-latest
+    strategy:
+      # observability reads the cluster, so the stacks run one after the other, in this order.
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        stack: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.stack) || '["cluster", "observability"]') }}
     concurrency:
-      group: terraform
+      group: terraform-${{ matrix.stack }}
       cancel-in-progress: false
     env:
       ACTION: ${{ github.event_name == 'workflow_dispatch' && inputs.action || 'plan' }}
+      # Used only by observability; Terraform ignores them in cluster.
+      TF_VAR_datadog_api_key: ${{ secrets.DD_API_KEY }}
+      TF_VAR_datadog_app_key: ${{ secrets.DD_APP_KEY }}
     steps:
       # homolog and prod share this single infrastructure, so only main may change it.
       - name: Allow apply and destroy only from main
         if: env.ACTION != 'plan' && github.ref != 'refs/heads/main'
-        # Runs before the checkout, when cluster/ does not exist yet.
-        working-directory: .
         run: |
           echo "::error::'$ACTION' runs only from main; other branches can only plan."
           exit 1
@@ -104,9 +115,11 @@ jobs:
           echo "TF_STATE_BUCKET=$BUCKET" >> "$GITHUB_ENV"
 
       - name: Init
+        working-directory: ${{ matrix.stack }}
         run: terraform init -backend-config="bucket=$TF_STATE_BUCKET"
 
       - name: Plan
+        working-directory: ${{ matrix.stack }}
         run: |
           if [ "$ACTION" = "destroy" ]; then
             terraform plan -destroy -out=tfplan
@@ -116,8 +129,10 @@ jobs:
 
       - name: Apply
         if: env.ACTION != 'plan'
+        working-directory: ${{ matrix.stack }}
         run: terraform apply tfplan
 
       - name: Outputs
         if: env.ACTION == 'apply'
+        working-directory: ${{ matrix.stack }}
         run: terraform output

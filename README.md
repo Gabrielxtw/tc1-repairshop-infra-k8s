@@ -1,8 +1,11 @@
 # tc1-repairshop-infra-k8s
 
 Infraestrutura Kubernetes do **TC1 RepairShop**, o sistema da oficina mecânica do Tech Challenge
-(FIAP POSTECH SOAT, Fase 3). Este repositório cria na AWS, com Terraform, a rede e o cluster
-**Amazon EKS** onde a API roda.
+(FIAP POSTECH SOAT, Fase 3). Este repositório cria com Terraform, em dois stacks:
+
+- `cluster/`: a rede e o cluster **Amazon EKS** onde a API roda, na AWS;
+- `observability/`: o monitoramento com **Datadog** (agent no cluster, métricas, alertas, dashboard
+  e teste de uptime).
 
 O projeto está dividido em 4 repositórios:
 
@@ -30,6 +33,8 @@ flowchart LR
 
 - Terraform 1.16, com state no S3 e lock nativo, e provider AWS 6.x
 - Amazon EKS 1.36, node group gerenciado (Amazon Linux 2023) e add-on metrics-server
+- Datadog (site US5): agent via Helm, APM, logs, monitores, dashboard e Synthetics, com os
+  providers Terraform helm 3.x e datadog 3.x
 - GitHub Actions
 - AWS Academy Learner Lab (us-east-1)
 
@@ -56,11 +61,52 @@ Os parâmetros (região, versão, tamanhos) têm default em `cluster/variables.t
 O infra-db lê esses valores direto deste state (`terraform_remote_state`), por isso a key
 `tc1-repairshop/k8s.tfstate` e os nomes dos outputs não devem mudar.
 
+## Observabilidade (`observability/`)
+
+Stack separado (key `tc1-repairshop/observability.tfstate`), aplicado depois do `cluster/`. Atende
+aos requisitos de monitoramento do Tech Challenge:
+
+| Requisito | Como |
+|---|---|
+| Latência das APIs | APM: o *admission controller* do Cluster Agent injeta o tracer .NET nos pods com a label `admission.datadoghq.com/enabled: "true"`, sem mudar a imagem. Monitor de p95 acima de 1 s. |
+| CPU e memória do Kubernetes | Agent (DaemonSet) e kube-state-metrics; gráficos por pod e réplicas do HPA no dashboard |
+| Healthchecks e uptime | Teste Synthetics em `GET /health` a cada 5 min (criado quando `public_api_url` é informada); monitor de pods indisponíveis |
+| Alertas de falha nas ordens de serviço | Monitor do evento de log `ServiceOrderProcessingFailed` e monitor de 5xx nos endpoints de OS |
+| Logs estruturados com correlação | O agent coleta o stdout dos containers e interpreta JSON; o `trace_id` liga log e trace |
+| Dashboard: volume diário de OS, tempo médio por status, erros nas integrações | Métricas geradas a partir dos logs (`repairshop.service_order.opened`, `repairshop.service_order.time_in_status`, `repairshop.integration.errors`) e o dashboard **TC1 RepairShop** |
+
+| Arquivo | Conteúdo |
+|---|---|
+| `agent.tf`, `values/datadog.yaml` | Agent e Cluster Agent do Datadog (Helm, namespace `datadog`) |
+| `log_metrics.tf` | Métricas derivadas dos eventos de log da API |
+| `monitors.tf` | 5 monitores, com aviso por e-mail para `alert_recipients` |
+| `synthetics.tf` | Teste de uptime |
+| `dashboard.tf` | Dashboard |
+
+As métricas e os alertas de negócio dependem dos eventos de log que a API emite. O contrato (nomes dos
+eventos e campos, labels do Deployment, endpoint `/health`) está em
+[`docs/observability.md`](https://github.com/Gabrielxtw/TC-1-auto-repair/blob/main/TC1.RepairShop/docs/observability.md)
+no repositório da aplicação.
+
+Pré-requisitos: uma conta Datadog (o Student Developer Pack cria a conta no site US5) com uma API key
+e uma application key. Localmente, passe as chaves por variável de ambiente:
+
+```bash
+export TF_VAR_datadog_api_key=... TF_VAR_datadog_app_key=...
+cd observability
+terraform init -backend-config="bucket=tc1-repairshop-tfstate-$(aws sts get-caller-identity --query Account --output text)"
+terraform plan -out=tfplan
+terraform apply tfplan
+```
+
+O lab não permite criar IAM roles, então a integração AWS do Datadog (métricas do CloudWatch, como RDS
+e API Gateway) não é usada; a latência vem do APM da própria API.
+
 ## Ordem entre os repositórios
 
-- **Subir:** infra-k8s → infra-db → lambda-auth → aplicação.
+- **Subir:** infra-k8s (`cluster/`, depois `observability/`) → infra-db → lambda-auth → aplicação.
 - **Destruir:** aplicação (o `kubectl delete` remove o Load Balancer, que prende a VPC) → lambda-auth →
-  infra-db → infra-k8s.
+  infra-db → infra-k8s (`observability/`, depois `cluster/`).
 
 ## Como usar
 
@@ -87,8 +133,8 @@ Windows), a partir da pasta `cluster/`.
    aws eks update-kubeconfig --region us-east-1 --name tc1-repairshop
    kubectl get nodes
    ```
-5. **Destruir ao terminar**, depois da aplicação e do banco (ordem acima). Parar o lab não basta:
-   o EKS continua cobrando.
+5. **Destruir ao terminar**, depois da aplicação, do banco e do stack `observability/` (mesmos
+   comandos, rodados na pasta `observability/`). Parar o lab não basta: o EKS continua cobrando.
    ```bash
    terraform plan -destroy -out=tfplan
    terraform apply tfplan
@@ -100,16 +146,18 @@ Windows), a partir da pasta `cluster/`.
 
 | Evento | O que roda |
 |---|---|
-| Pull request para `main` ou `homolog` | **Validate**: `fmt`, `init` e `validate`, sem credenciais AWS |
-| Push em `homolog` ou `main` | Validate e `terraform plan` |
-| *Run workflow* (manual) | `plan`, `apply` ou `destroy`; `apply` e `destroy` só a partir da `main` |
+| Pull request para `main` ou `homolog` | **Validate**: `fmt`, `init` e `validate` dos dois stacks, sem credenciais |
+| Pull request para `main` | **Only homolog into main** (`branch-policy.yml`): só aceita PRs vindos da `homolog` |
+| Push em `homolog` ou `main` | Validate e `terraform plan` de `cluster`, depois de `observability` |
+| *Run workflow* (manual) | `plan`, `apply` ou `destroy` de um stack; `apply` e `destroy` só a partir da `main` |
 
 Secrets do repositório: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` e `AWS_SESSION_TOKEN`,
-atualizados a cada sessão do lab.
+atualizados a cada sessão do lab, e `DD_API_KEY` e `DD_APP_KEY`, do Datadog.
 
 As branches `main` (produção) e `homolog` são protegidas: mudanças entram só por pull request, com o
-check **Validate** verde. Homologação e produção rodam no mesmo cluster, em namespaces separados, então
-há uma única infraestrutura: a `homolog` só mostra o plano, e só a `main` altera a infraestrutura.
+check **Validate** verde, e a `main` só recebe PRs da `homolog`. Homologação e produção rodam no
+mesmo cluster, em namespaces separados, então há uma única infraestrutura: a `homolog` só mostra o
+plano, e só a `main` altera a infraestrutura.
 
 ## APIs
 

@@ -1,0 +1,53 @@
+# Values of the datadog/datadog Helm chart. Terraform fills the site and cluster name
+# placeholders (templatefile); the API key is passed separately as a sensitive value.
+datadog:
+  site: ${site}
+  clusterName: ${cluster_name}
+  tags:
+    - "project:tc1-repairshop"
+  # EKS kubelets use certificates the agent cannot verify.
+  kubelet:
+    tlsVerify: false
+  # Collects the stdout of every container; JSON lines are parsed automatically.
+  logs:
+    enabled: true
+    containerCollectAll: true
+  # Traces from the .NET tracer injected by the admission controller below.
+  apm:
+    portEnabled: true
+  # Custom metrics (DogStatsD) on the node, if the API ever sends them.
+  dogstatsd:
+    useHostPort: true
+  # Deployment, pod and HPA metrics (replicas, restarts, availability).
+  kubeStateMetricsCore:
+    enabled: true
+  # Live process list is not needed and costs memory on t3.small nodes.
+  processAgent:
+    enabled: false
+    processCollection: false
+
+clusterAgent:
+  enabled: true
+  # Injects the .NET APM library into pods labeled admission.datadoghq.com/enabled=true,
+  # without changing the API image.
+  admissionController:
+    enabled: true
+    mutateUnlabelled: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+
+# Small requests: the nodes are t3.small (2 GiB) and also run the API.
+agents:
+  containers:
+    agent:
+      resources:
+        requests:
+          cpu: 50m
+          memory: 160Mi
+    traceAgent:
+      resources:
+        requests:
+          cpu: 20m
+          memory: 64Mi
